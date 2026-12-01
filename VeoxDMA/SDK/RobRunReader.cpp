@@ -75,6 +75,9 @@ static PartyMemberIds g_party;
 static std::uint64_t g_partyStamp = 0;
 
 static std::unordered_map<std::int32_t, std::uintptr_t> cachedSlots;
+// entityId -> BattleCharacterModel from WorldEntitiesModel.BattleCharacters.
+// CharacterNicknameRules::GetNickname resolves names from this dictionary.
+static std::unordered_map<std::int32_t, std::uintptr_t> cachedWorldCharacters;
 static std::uint64_t slotRefreshStamp = 0;
 // Worker-owned view cache. Threading contract: only the read worker writes
 // cachedViews; the render thread consumes the published Snapshot instead of
@@ -548,6 +551,7 @@ static void ClearEntityCaches()
     g_entityDictStamp.Reset();
     rigCache.clear();
     detailCache.clear();
+    cachedWorldCharacters.clear();
     cachedMapDialogModel = 0;
     cachedMapConfigModel = 0;
     cachedMapFullVar = 0;
@@ -4817,16 +4821,22 @@ static void UpdateInternal()
             std::unordered_set<std::int32_t> seenIds;
             seenIds.reserve(entityEntries.size() + 32);
             for (const auto& e : entityEntries) seenIds.insert(e.key);
+            std::unordered_map<std::int32_t, std::uintptr_t> nextWorldChars;
+            nextWorldChars.reserve(entityEntries.size() + 32);
             for (std::uintptr_t dictOff : { std::uintptr_t(0x18), std::uintptr_t(0x10) }) {
                 const std::uintptr_t charDict = ReadPtr(worldModelPtr + dictOff);
                 if (charDict <= 0x10000) continue;
                 std::vector<RobRunMemory::DictEntry> extra;
                 if (!RobRunMemory::ReadDictInt(charDict, extra, false)) continue;
                 for (const auto& e : extra) {
-                    if (e.value > 0x10000 && seenIds.insert(e.key).second)
+                    if (e.value <= 0x10000) continue;
+                    nextWorldChars.emplace(e.key, e.value);
+                    if (seenIds.insert(e.key).second)
                         entityEntries.push_back(e);
                 }
             }
+            if (!nextWorldChars.empty())
+                cachedWorldCharacters.swap(nextWorldChars);
         }
 
         entities.reserve(entityEntries.size());
@@ -5708,11 +5718,17 @@ static void UpdateInternal()
 
                 // The slot model can be empty while the character is spawning,
                 // or the nickname may only be present on the replicated
-                // character data. Fall back to the model/public-data copy.
-                if (det.nickname.empty() && s.characterModel > 0x10000) {
+                // character data. Resolve the same BattleCharacterModel that
+                // CharacterNicknameRules uses, then fall back to the entity
+                // model and public data.
+                if (det.nickname.empty()) {
                     std::wstring characterNickname;
-                    if (ReadCharacterNickname(s.characterModel, characterNickname) &&
-                        !characterNickname.empty()) {
+                    const auto worldChar = cachedWorldCharacters.find(s.entityId);
+                    if (worldChar != cachedWorldCharacters.end())
+                        ReadCharacterNickname(worldChar->second, characterNickname);
+                    if (characterNickname.empty() && s.characterModel > 0x10000)
+                        ReadCharacterNickname(s.characterModel, characterNickname);
+                    if (!characterNickname.empty()) {
                         det.nickname = std::move(characterNickname);
                         det.nicknameUtf8 = RobRunMemory::WideToUtf8(det.nickname);
                         if (!det.nicknameUtf8.empty() && det.publicId > 0)
