@@ -305,6 +305,7 @@ inline constexpr std::uintptr_t Crouch                  = 0x160;
 inline constexpr std::uintptr_t ItemInHands             = 0x170;
 inline constexpr std::uintptr_t CharacterSpeed          = 0x180;
 inline constexpr std::uintptr_t HasArmor                = 0x1B8;
+inline constexpr std::uintptr_t Nickname                = 0x1C0; // IPrimitiveModel<string>
 inline constexpr std::uintptr_t InVehicle               = 0x1D0;
 inline constexpr std::uintptr_t State                   = 0x1E8;
 inline constexpr std::uintptr_t PlayerRole              = 0x210;
@@ -357,6 +358,11 @@ inline constexpr std::uintptr_t CriticalHealth = 0x24; // int32
 // ------------------------------------------------------------------
 namespace BattleData {
 inline constexpr std::uintptr_t Common = 0x20; // BattleCharacterModel+0x40 -> +0x20
+inline constexpr std::uintptr_t PublicData = 0x30; // BattleCharacterPublicData
+}
+
+namespace BattleCharacterPublicData {
+inline constexpr std::uintptr_t Nickname = 0x50; // IPrimitiveData<string>
 }
 
 namespace CommonModel {

@@ -2191,10 +2191,10 @@ static void ReadWeaponName(std::uintptr_t characterModel, std::wstring& out, int
     }
 }
 
-// Read a slot identity string. The new offset set stores Il2CppString*
-// directly on BattleCharacterSlotData (+0x30 / +0x38); older sessions put a
-// reference wrapper at that field whose value is +0x18. Validate the runtime
-// class so a wrapper cannot be mistaken for a string.
+// Read a slot identity string. A field may hold an Il2CppString* directly
+// (BattleCharacterSlotModel.Nickname) or an IPrimitiveData<string> wrapper
+// whose value is at +0x18. ReadString validates the string object, so a
+// wrapper cannot be mistaken for a string.
 static bool ReadSlotString(std::uintptr_t owner, std::uintptr_t field, std::wstring& out)
 {
     out.clear();
@@ -2215,6 +2215,30 @@ static bool ReadSlotString(std::uintptr_t owner, std::uintptr_t field, std::wstr
     return false;
 }
 
+// IPrimitiveModel<T> stores the IPrimitiveData<T> pointer at +0x10; the
+// actual value is then at data+0x18. This is the layout used by
+// BattleCharacterModel.Nickname.
+static bool ReadPrimitiveModelString(std::uintptr_t owner, std::uintptr_t field,
+    std::wstring& out)
+{
+    out.clear();
+    if (owner <= 0x10000) return false;
+
+    const std::uintptr_t model = ReadPtr(owner + field);
+    if (model <= 0x10000) return false;
+
+    const std::uintptr_t data = ReadPtr(model + rr::PrimitiveData::ModelData);
+    if (data > 0x10000) {
+        const std::uintptr_t stringObject = ReadPtr(data + rr::PrimitiveData::value);
+        if (stringObject > 0x10000 &&
+            RobRunMemory::ReadString(stringObject, out) && !out.empty())
+            return true;
+    }
+
+    // Older/inflated layouts may expose the data object directly at the field.
+    return ReadSlotString(owner, field, out) && !out.empty();
+}
+
 // The slot dictionary value is a BattleCharacterSlotModel in this build. Its
 // _data field is the BattleCharacterSlotData that carries EntityId/PublicId,
 // while the nickname moved onto the model itself. Older sessions stored the
@@ -2233,6 +2257,31 @@ static std::uintptr_t SlotDataOf(std::uintptr_t slotValue)
     const std::uintptr_t data = ReadPtr(
         slotValue + rr::BattleCharacterSlotModel::_data);
     return (data > 0x10000 && data != slotValue) ? data : 0;
+}
+
+// Remote nicknames can also be replicated through the character model rather
+// than the slot dictionary. Try the model wrapper first, then the public data
+// block; both are present for spawned battle characters.
+static bool ReadCharacterNickname(std::uintptr_t characterModel, std::wstring& out)
+{
+    out.clear();
+    if (characterModel <= 0x10000) return false;
+
+    if (ReadPrimitiveModelString(characterModel, rr::BattleCharacterModel::Nickname, out) &&
+        !out.empty())
+        return true;
+
+    const std::uintptr_t data = ReadPtr(
+        characterModel + rr::BattleCharacterModel::Data);
+    if (data <= 0x10000) return false;
+
+    const std::uintptr_t publicData = ReadPtr(
+        data + rr::BattleData::PublicData);
+    if (publicData <= 0x10000) return false;
+
+    return ReadSlotString(
+        publicData, rr::BattleCharacterPublicData::Nickname, out) &&
+        !out.empty();
 }
 
 static void ReadSlotIdentity(std::uintptr_t slotValue, EntityData& entity)
@@ -2276,13 +2325,15 @@ static void ReadSlotIdentity(std::uintptr_t slotValue, EntityData& entity)
         if (raw > 0) entity.publicId = static_cast<std::uint64_t>(raw);
     }
 
-    if (entity.publicId > 0 || !entity.nickname.empty()) {
+    // Do not permanently cache an empty nickname: the slot model can receive
+    // its nickname after the slot first appears, and the old cache would keep
+    // returning the empty string until the whole session reset.
+    if (!entity.nickname.empty()) {
         g_slotIdentityCache[slotValue] = SlotIdentityCache{
             entity.nickname, entity.clanTag, entity.publicId, true
         };
-        if (entity.publicId > 0 && !entity.nickname.empty()) {
+        if (entity.publicId > 0)
             g_publicIdToNick[entity.publicId] = RobRunMemory::WideToUtf8(entity.nickname);
-        }
     }
 }
 
@@ -5641,6 +5692,20 @@ static void UpdateInternal()
                         det.nicknameUtf8 = RobRunMemory::WideToUtf8(det.nickname);
                         det.clanTagUtf8 = RobRunMemory::WideToUtf8(det.clanTag);
                         det.publicId = slotScratch.publicId;
+                    }
+                }
+
+                // The slot model can be empty while the character is spawning,
+                // or the nickname may only be present on the replicated
+                // character data. Fall back to the model/public-data copy.
+                if (det.nickname.empty() && s.characterModel > 0x10000) {
+                    std::wstring characterNickname;
+                    if (ReadCharacterNickname(s.characterModel, characterNickname) &&
+                        !characterNickname.empty()) {
+                        det.nickname = std::move(characterNickname);
+                        det.nicknameUtf8 = RobRunMemory::WideToUtf8(det.nickname);
+                        if (!det.nicknameUtf8.empty() && det.publicId > 0)
+                            g_publicIdToNick[det.publicId] = det.nicknameUtf8;
                     }
                 }
 
