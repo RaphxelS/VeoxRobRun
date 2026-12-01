@@ -2215,9 +2215,10 @@ static bool ReadSlotString(std::uintptr_t owner, std::uintptr_t field, std::wstr
     return false;
 }
 
-// IPrimitiveModel<T> stores the IPrimitiveData<T> pointer at +0x10; the
-// actual value is then at data+0x18. This is the layout used by
-// BattleCharacterModel.Nickname.
+// IPrimitiveModel<T> has two concrete layouts in this build:
+//   PrimitiveModel<T>:              model+0x10 -> data, value at data+0x18
+//   NoReplicationPrimitiveModel<T>: string/object value directly at model+0x10
+// Try both before falling back to the generic field reader.
 static bool ReadPrimitiveModelString(std::uintptr_t owner, std::uintptr_t field,
     std::wstring& out)
 {
@@ -2227,15 +2228,25 @@ static bool ReadPrimitiveModelString(std::uintptr_t owner, std::uintptr_t field,
     const std::uintptr_t model = ReadPtr(owner + field);
     if (model <= 0x10000) return false;
 
-    const std::uintptr_t data = ReadPtr(model + rr::PrimitiveData::ModelData);
-    if (data > 0x10000) {
-        const std::uintptr_t stringObject = ReadPtr(data + rr::PrimitiveData::value);
+    const std::uintptr_t value = ReadPtr(model + rr::PrimitiveData::ModelData);
+    if (value > 0x10000) {
+        // NoReplicationPrimitiveModel<string>: direct string at +0x10.
+        if (RobRunMemory::ReadString(value, out) && !out.empty())
+            return true;
+
+        // PrimitiveModel<string>: the +0x10 field is the data object.
+        const std::uintptr_t stringObject = ReadPtr(value + rr::PrimitiveData::value);
         if (stringObject > 0x10000 &&
             RobRunMemory::ReadString(stringObject, out) && !out.empty())
             return true;
     }
 
-    // Older/inflated layouts may expose the data object directly at the field.
+    // Reference/data wrappers that keep the value at model+0x18.
+    const std::uintptr_t wrapped = ReadPtr(model + rr::PrimitiveData::value);
+    if (wrapped > 0x10000 &&
+        RobRunMemory::ReadString(wrapped, out) && !out.empty())
+        return true;
+
     return ReadSlotString(owner, field, out) && !out.empty();
 }
 
